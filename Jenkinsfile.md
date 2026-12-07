@@ -1,10 +1,11 @@
 # Documentation: Rolling Deployment (Immutable Infra)
 
-## Document Information
+## Author Information
 
-| Author | Created On | Version | L0 Reviewer | L1 Reviewer | L2 Reviewer |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Ritu** | 07-12-2026 | 1.0 | TBD | TBD | TBD |
+| **Author** | **Created on** | **Version** | **L0 Reviewer** | **L1 Reviewer** | **L2 Reviewer** |
+| ---------- | -------------- | ----------- | --------------- | --------------- | --------------- |
+| Yogesh     | 07-12-2026     | v1.0        | anirudh        | Aman raj | Sandeep/Ravindra |
+
 
 ---
 
@@ -242,7 +243,7 @@ In Rolling Deployment, rollback can be performed by restoring the previous Launc
 
 | Name | Email |
 | :--- | :--- |
-| Ritu | TBD |
+| Yogesh | yogesh.snaatak@mygurukulam.co |
 
 ---
 
