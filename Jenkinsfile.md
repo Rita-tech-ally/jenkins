@@ -1,258 +1,263 @@
-<p align="center">
-  <img width="222" height="111" alt="OTMS Logo" src="https://github.com/user-attachments/assets/52da3d55-e27c-4b2b-8fb7-0e34af0ca088" />
-</p>
+# Documentation: Rolling Deployment (Immutable Infra)
 
-# OTMS Database Monitoring - Dashboard Design and Requirements
+## Document Information
 
----
-
-## Author Information
-
-| **Author** | **Created on** | **Version** | **L0 Reviewer** | **L1 Reviewer** | **L2 Reviewer** |
-| ---------- | -------------- | ----------- | --------------- | --------------- | --------------- |
-| Yogesh     | 07-12-2026     | v1.0        | Anitha          | Prashant/Prince | Sandeep/Ravindra |
+| Author | Created On | Version | L0 Reviewer | L1 Reviewer | L2 Reviewer |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Ritu** | 07-12-2026 | 1.0 | TBD | TBD | TBD |
 
 ---
 
 ## Table of Contents
 
 1. [Introduction](#1-introduction)
-2. [Need for Database Monitoring](#2-need-for-database-monitoring)
-3. [Monitoring Architecture and Dashboard Designing Flow](#3-monitoring-architecture-and-dashboard-designing-flow)
-4. [Dashboard Layout and Wireframes](#4-dashboard-layout-and-wireframes)
-5. [Dashboard Panels and Visualizations](#5-dashboard-panels-and-visualizations)
-6. [Dashboard Filters and Design Standards](#6-dashboard-filters-and-design-standards)
-7. [Conclusion](#7-conclusion)
-8. [Contact Information](#8-contact-information)
-9. [References](#9-references)
+2. [Deployment Flow Diagram](#2-deployment-flow-diagram)
+3. [How to Achieve via Terraform](#3-how-to-achieve-via-terraform)
+4. [Demo Steps (Manual & Terraform)](#4-demo-steps-manual--terraform)
+5. [Rollback Strategy](#5-rollback-strategy)
+6. [Contact Information](#6-contact-information)
+7. [References](#7-references)
 
 ---
 
 ## 1. Introduction
 
-This document defines the **dashboard design, layout structure, panels, visualizations, and filtering standards** for centralized database monitoring in **OTMS (OT-Microservices)**.
+This document explains how to deploy **Immutable Infrastructure** using the **Rolling Deployment** strategy.
 
-The dashboards cover **ScyllaDB** and **PostgreSQL** across **Dev, QA, and Production** environments using **Prometheus** for metric collection and **Grafana** for visualization.
+In Rolling Deployment, application instances are gradually replaced with new instances running the updated application version. Instead of replacing all instances at once, the deployment happens in smaller batches to maintain application availability.
 
----
+In this approach, existing EC2 instances are not modified. New instances are launched using an updated AMI through a new Launch Template version, and old instances are gradually terminated after the new instances pass health checks.
 
-## 2. Need for Database Monitoring
+**Key Objectives:**
 
-| Requirement | Purpose |
-| :--- | :--- |
-| **Availability & Node Health Visibility** | Immediately detect down database instances, unreachable exporters, or degraded ScyllaDB cluster nodes |
-| **Latency & Throughput Tracking** | Monitor read/write latency, query response times, and request/transaction rates under normal and peak workloads |
-| **Capacity & Resource Planning** | Track CPU, memory, disk utilization, disk I/O, and database growth before storage or memory exhaustion occurs |
-| **Concurrency & Contention Analysis** | Identify PostgreSQL connection exhaustion, blocked sessions, deadlocks, and long-running transactions |
-| **Overload & Maintenance Detection** | Spot ScyllaDB compaction backlogs, request shedding, and PostgreSQL dead tuples or replication lag early |
-| **Alert Correlation & Root-Cause Analysis** | Provide visual historical context when Alertmanager triggers Warning or Critical alerts |
+- Deploy new application versions without modifying existing instances.
+- Maintain application availability during deployment.
+- Replace instances gradually in controlled batches.
+- Validate new instances through health checks.
+- Support rollback using the previous AMI and Launch Template version.
 
 ---
 
-## 3. Monitoring Architecture and Dashboard Designing Flow
+## 2. Deployment Flow Diagram
 
-### 3.1 Database Monitoring Architecture
+### Rolling Deployment Workflow
 
-```text
-+-------------------+       +-------------------+       +-------------------+
-|     ScyllaDB      |       |    PostgreSQL     |       |  Database Hosts   |
-| (Native :9180)    |       |                   |       |                   |
-+---------+---------+       +---------+---------+       +---------+---------+
-          |                           |                           |
-          |                           v                           v
-          |                 +-------------------+       +-------------------+
-          |                 | postgres_exporter |       |   Node Exporter   |
-          |                 |     (:9187)       |       |     (:9100)       |
-          |                 +---------+---------+       +---------+---------+
-          |                           |                           |
-          +---------------------------+---------------------------+
-                                      |
-                                      v  (Scrape every 15s–30s)
-                          +-----------------------+
-                          |      Prometheus       |
-                          |       (:9090)         |
-                          +-----------+-----------+
-                                      |
-                        +-------------+-------------+
-                        |                           |
-                        v                           v
-            +-----------------------+   +-----------------------+
-            |  Grafana Dashboards   |   |     Alertmanager      |
-            |       (:3000)         |   |       (:9093)         |
-            +-----------------------+   +-----------+-----------+
-                                                    |
-                                              +-----+-----+
-                                              |           |
-                                              v           v
-                                            Slack       Email
-```
+**Architecture Components:**
 
-### 3.2 Step-by-Step Dashboard Designing Flow
+- Jenkins: Triggers and manages the deployment pipeline.
+- Packer: Builds a new immutable AMI.
+- Launch Template: Defines the AMI and EC2 instance configuration.
+- Auto Scaling Group (ASG): Manages instance replacement.
+- Application Load Balancer (ALB): Distributes application traffic.
+- Target Group: Performs health checks on application instances.
 
-| Step | Designing Phase | Description |
+### Deployment Steps
+
+| Step | Stage | What Happens |
 | :--- | :--- | :--- |
-| **1** | **Identify Critical DB Metrics** | Map required availability, latency, throughput, resource, and internal health metrics for ScyllaDB and PostgreSQL |
-| **2** | **Verify Metric Collection & Labels** | Confirm Prometheus scrapes ScyllaDB native metrics, `postgres_exporter`, and `node_exporter` with `environment`, `database`, and `instance` labels |
-| **3** | **Define Top-Down Dashboard Hierarchy** | Structure dashboards from high-level health KPIs $\rightarrow$ workload & latency trends $\rightarrow$ DB internals $\rightarrow$ host resource utilization |
-| **4** | **Create Wireframes (Excalidraw)** | Design clean, scannable dashboard layouts separating ScyllaDB and PostgreSQL operational views |
-| **5** | **Select Appropriate Visualizations** | Match each metric to Stat panels, Gauges, Time Series graphs, or Bar/Table panels based on data behavior |
-| **6** | **Configure Filters & Threshold Colors** | Add dynamic dropdown variables (`environment`, `cluster` / `database`, `instance`) and color thresholds (`<80%` Green, `≥80%` Warning, `≥90%` Critical) |
-| **7** | **Validate Baseline & Alert Alignment** | Verify panel accuracy under workload, establish performance baselines, and align visual thresholds with Alertmanager rules |
+| **1** | **Initial State (v1)** | Existing EC2 instances running application version v1 serve user traffic through ALB. |
+| **2** | **Build New AMI (v2)** | Packer creates a new AMI containing the updated application version. |
+| **3** | **Update Launch Template** | A new Launch Template version is created with the updated AMI ID. |
+| **4** | **Start Rolling Update** | ASG Instance Refresh starts replacing existing instances gradually with new instances. |
+| **5** | **Health Check** | ALB Target Group validates newly launched instances before they receive traffic. |
+| **6** | **Terminate Old Instances** | After successful replacement and health validation, old instances are terminated. |
+| **7** | **Deployment Complete** | All instances run the updated application version v2. |
+
+### Example: Rolling Replacement
+
+Assume the application is running on 4 EC2 instances.
+
+| Deployment Stage | Old Instances (v1) | New Instances (v2) |
+| :--- | :---: | :---: |
+| Initial State | 4 | 0 |
+| Stage 1 | 3 | 1 |
+| Stage 2 | 2 | 2 |
+| Stage 3 | 1 | 3 |
+| Final State | 0 | 4 |
+
+**Note:** The actual number of instances during deployment depends on ASG capacity settings, minimum and maximum healthy percentages, and the Instance Refresh configuration.
 
 ---
 
-## 4. Dashboard Layout and Wireframes
+## 3. How to Achieve via Terraform
 
-> **Design Note:** Excalidraw wireframes for both dashboards are stored under `docs/assets/` (`scylladb-dashboard-wireframe.png` and `postgresql-dashboard-wireframe.png`).
+Terraform provides resources and configurations to implement Rolling Deployment using AWS infrastructure.
 
-### 4.1 ScyllaDB Monitoring Dashboard Layout
-
-- **Dashboard Name:** `OTMS - ScyllaDB Monitoring`
-- **Top Filter Bar:** `Environment` | `Cluster` | `Instance` | `Time Range (Last 1h)` | `Auto-Refresh (15s)`
-
-```text
-+-----------------------------------------------------------------------------+
-|                        OTMS - SCYLLADB MONITORING                           |
-+-----------------------------------------------------------------------------+
-| Environment: [All]   Cluster: [All]   Instance: [All]   Range: [Last 1h]    |
-+-----------------------------------------------------------------------------+
-|  Node Status  |  Cluster Health  | Active Connections |   Disk Usage (%)    |
-|      UP       |   3 / 3 Nodes    |         48         |        42.5%        |
-+-----------------------------------------------------------------------------+
-|                                      |                                      |
-|      Read & Write Throughput         |       Read & Write Latency (ms)      |
-|      (Time Series - Req/sec)         |       (Time Series - p95 / p99)      |
-|                                      |                                      |
-+--------------------------------------+--------------------------------------+
-|                                      |                                      |
-|      Pending Compactions             |     Dropped / Rejected Requests      |
-|      (Time Series - Count)           |     (Time Series - Request Shedding) |
-|                                      |                                      |
-+--------------------------------------+--------------------------------------+
-|                        |                        |                           |
-|   CPU Utilization (%)  | Memory Utilization (%) |   Disk I/O (IOPS / B/s)   |
-|   (Time Series)        | (Gauge / Time Series)  |   (Time Series)           |
-|                        |                        |                           |
-+------------------------+------------------------+---------------------------+
-```
-
-### 4.2 PostgreSQL Monitoring Dashboard Layout
-
-- **Dashboard Name:** `OTMS - PostgreSQL Monitoring`
-- **Top Filter Bar:** `Environment` | `Database` | `Instance` | `Time Range (Last 1h)` | `Auto-Refresh (15s)`
-
-```text
-+-----------------------------------------------------------------------------+
-|                       OTMS - POSTGRESQL MONITORING                          |
-+-----------------------------------------------------------------------------+
-| Environment: [All]   Database: [All]   Instance: [All]   Range: [Last 1h]   |
-+-----------------------------------------------------------------------------+
-|   DB Status   |  Exporter Status | Connection Usage % |  Cache Hit Ratio %  |
-|      UP       |        UP        |   35% (35 / 100)   |        99.2%        |
-+-----------------------------------------------------------------------------+
-|                                      |                                      |
-|      Transaction Throughput          |        Query Latency (ms)            |
-|      (Time Series - TPS)             |        (Time Series)                 |
-|                                      |                                      |
-+--------------------------------------+--------------------------------------+
-|                                      |                                      |
-|  Long-Running Txns & Blocked Locks   |     Deadlocks & Dead Tuples          |
-|  (Time Series / Stat)                |     (Time Series - Count)            |
-|                                      |                                      |
-+--------------------------------------+--------------------------------------+
-|                                      |                                      |
-|    Database Size & Growth (GB)       |        Replication Lag (sec)         |
-|    (Time Series / Stat)              |        (Time Series)                 |
-|                                      |                                      |
-+--------------------------------------+--------------------------------------+
-|                        |                        |                           |
-|   CPU Utilization (%)  | Memory Utilization (%) |   Disk Usage (%) & I/O    |
-|   (Time Series)        | (Time Series)          |   (Gauge / Time Series)   |
-|                        |                        |                           |
-+------------------------+------------------------+---------------------------+
-```
-
----
-
-## 5. Dashboard Panels and Visualizations
-
-### 5.1 ScyllaDB Dashboard Panels
-
-| Row / Section | Panel Name | Metric / Data Tracked | Visualization | Purpose & Visual Thresholds |
-| :--- | :--- | :--- | :--- | :--- |
-| **Overview KPIs** | **Node Availability** | Node `UP` / `DOWN` status (`up`) | Stat Panel | Instant health check (`1` = Green/UP, `0` = Red/DOWN) |
-| **Overview KPIs** | **Cluster Health** | Healthy nodes vs. total nodes (`scylla_gossip_live` / `dead`) | Stat Panel | Detect degraded cluster membership immediately |
-| **Overview KPIs** | **Active CQL Connections** | Current client connections (`scylla_transport_current_connections`) | Stat Panel | Monitor OTMS service connection load |
-| **Overview KPIs** | **Disk Utilization (%)** | Root/data partition usage % | Gauge | Prevent storage exhaustion (`<80%` Green, `≥80%` Yellow, `≥90%` Red) |
-| **Performance** | **Read & Write Throughput** | Read and write requests/sec | Time Series | Track database read/write workload trends |
-| **Performance** | **Read & Write Latency** | Coordinator read/write latency (ms) | Time Series | Detect query response time degradation against baseline |
-| **DB Internals** | **Pending Compactions** | Active/pending compaction tasks | Time Series | Identify compaction backlog before read latency spikes |
-| **DB Internals** | **Dropped / Rejected Requests** | Request shedding rate (requests/sec) | Time Series | Detect overload conditions (`>0` indicates request shedding) |
-| **Host Resources** | **CPU Utilization (%)** | Host CPU usage % | Time Series | Detect compute bottlenecks on ScyllaDB nodes |
-| **Host Resources** | **Memory Utilization (%)** | Host/DB memory usage % | Gauge / Time Series | Monitor memory pressure (`≥85%` Warning) |
-| **Host Resources** | **Disk I/O** | Read/write IOPS and throughput (bytes/sec) | Time Series | Identify storage I/O bottlenecks during compaction or heavy writes |
-
-### 5.2 PostgreSQL Dashboard Panels
-
-| Row / Section | Panel Name | Metric / Data Tracked | Visualization | Purpose & Visual Thresholds |
-| :--- | :--- | :--- | :--- | :--- |
-| **Overview KPIs** | **Database Availability** | PostgreSQL instance status (`pg_up`) | Stat Panel | Instant DB availability check (`1` = UP, `0` = DOWN) |
-| **Overview KPIs** | **Exporter Health** | `postgres_exporter` target reachability | Stat Panel | Separate collector failure from actual database downtime |
-| **Overview KPIs** | **Connection Utilization (%)** | Active connections vs. `max_connections` | Gauge | Prevent connection exhaustion (`<80%` Green, `≥80%` Yellow, `≥90%` Red) |
-| **Overview KPIs** | **Buffer Cache Hit Ratio (%)** | Shared buffer hit percentage | Gauge | Measure memory cache effectiveness (target `>95%`) |
-| **Performance** | **Transaction Throughput** | Commits and rollbacks per second (TPS) | Time Series | Track overall database transactional workload |
-| **Performance** | **Query Latency** | Average/tail query execution time (ms) | Time Series | Identify slow query degradation |
-| **Contention** | **Long-Running Transactions** | Max active transaction duration (seconds) | Time Series / Stat | Catch stuck or unclosed transactions early |
-| **Contention** | **Locks & Blocked Sessions** | Count of waiting/blocked sessions | Time Series | Detect transaction lock contention |
-| **Maintenance** | **Deadlocks** | Deadlock count over time | Time Series | Identify concurrent transaction conflicts |
-| **Maintenance** | **Dead Tuples** | Dead tuple count across tables | Time Series | Track autovacuum efficiency and table bloat risk |
-| **Storage & HA** | **Database Size & Growth** | Total DB size (GB) & daily growth rate | Stat / Time Series | Forecast storage capacity requirements |
-| **Storage & HA** | **Replication Lag** | Primary-to-replica lag (seconds / bytes) | Time Series | Monitor replica synchronization health (where configured) |
-| **Host Resources** | **CPU, Memory & Disk Usage** | Host CPU %, Memory %, Disk %, and Disk I/O | Gauge / Time Series | Correlate database slowdowns with underlying host limits |
-
----
-
-## 6. Dashboard Filters and Design Standards
-
-### 6.1 Dynamic Dashboard Variables
-
-| Variable | Label / Filter Source | Purpose |
+| Terraform Resource / Setting | Role in Rolling Deployment | How It Works |
 | :--- | :--- | :--- |
-| **`$environment`** | `environment` (`dev`, `qa`, `production`) | Isolate metrics by OTMS deployment environment |
-| **`$cluster` / `$database`** | `cluster` (ScyllaDB) / `datname` (PostgreSQL) | Filter metrics for a specific cluster or database schema |
-| **`$instance`** | `instance` (host IP or node name) | Drill down into an individual database node |
-| **`$__rate_interval`** | Built-in Grafana interval variable | Automatically adjust rate windows cleanly across zoom levels |
+| **AMI** | Immutable server image | Stores the application and its required dependencies for a specific release. |
+| **Launch Template** | Instance configuration | Uses the updated AMI ID to launch new EC2 instances. |
+| **Auto Scaling Group (ASG)** | Instance management | Maintains the desired number of instances and manages instance replacement. |
+| **Instance Refresh** | Rolling replacement | Gradually replaces existing instances with instances using the updated Launch Template. |
+| **Target Group** | Health check | Checks whether new EC2 instances are healthy and ready to receive traffic. |
+| **ALB** | Traffic distribution | Routes user traffic to healthy registered instances. |
+| **CloudWatch** | Monitoring | Monitors instance health, application metrics and deployment status. |
 
-### 6.2 Visual Design & Usability Standards
+### 3.1 Launch Template Configuration
 
-- **Threshold Color Coding:** Panels use consistent threshold colors matching OTMS alerting rules — **Green** (Normal), **Yellow/Orange** (Warning: Disk/Connections `≥80%`, Memory `≥85%`), and **Red** (Critical: Disk/Connections `≥90%`, Node/DB Down).
-- **Top-Down Scannability:** Critical availability and saturation gauges appear in the top row so engineers can assess database health within seconds.
-- **Collapsible Rows:** Panels are grouped into collapsible rows (*Overview KPIs*, *Performance*, *DB Internals / Contention*, *Host Resources*) to keep dashboards uncluttered and fast to load.
-- **Alert Annotations:** Grafana dashboards display alert state transitions directly on Time Series graphs to correlate metric spikes with fired alerts.
+A new Launch Template version is created whenever a new application AMI is available.
+
+```hcl
+resource "aws_launch_template" "app" {
+  name_prefix   = "employee-api-"
+  image_id      = var.app_ami_id
+  instance_type = "t3.micro"
+
+  vpc_security_group_ids = [
+    aws_security_group.app.id
+  ]
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+```
+
+### 3.2 Auto Scaling Group Configuration
+
+The Auto Scaling Group uses the latest Launch Template version and maintains the required instance capacity.
+
+```hcl
+resource "aws_autoscaling_group" "app" {
+  name                = "employee-api-asg"
+  min_size            = 2
+  max_size            = 4
+  desired_capacity    = 2
+  vpc_zone_identifier = var.private_subnet_ids
+
+  target_group_arns = [
+    aws_lb_target_group.app.arn
+  ]
+
+  launch_template {
+    id = aws_launch_template.app.id
+
+    version = aws_launch_template.app.latest_version
+  }
+
+  health_check_type         = "ELB"
+  health_check_grace_period = 300
+
+  instance_refresh {
+    strategy = "Rolling"
+
+    preferences {
+      min_healthy_percentage = 50
+      max_healthy_percentage = 100
+      instance_warmup        = 300
+      skip_matching          = true
+    }
+
+    triggers = ["launch_template"]
+  }
+}
+```
+
+### 3.3 How Instance Refresh Works
+
+- Terraform detects a new Launch Template version.
+- ASG Instance Refresh identifies the existing instances that need replacement.
+- New instances are launched using the updated AMI.
+- New instances are registered with the Target Group.
+- ALB health checks validate the new instances.
+- Old instances are gradually terminated.
+- The process continues until all instances use the updated configuration.
+
+**Important:** The example uses `min_healthy_percentage = 50` and `max_healthy_percentage = 100`. These are demonstration settings, not a guarantee of zero downtime. Configure them according to application capacity, desired instance count and availability requirements.
 
 ---
 
-## 7. Conclusion
+## 4. Demo Steps (Manual & Terraform)
 
-This document outlines the dashboard design, architecture flow, wireframes, panel specifications, and filtering standards for monitoring **ScyllaDB** and **PostgreSQL** in OTMS. Implementing these structured Grafana dashboards provides clear operational visibility, supports baseline analysis, and accelerates incident troubleshooting alongside Prometheus and Alertmanager.
+| Step | Terraform Demo (Recommended) | Manual AWS Console Demo |
+| :--- | :--- | :--- |
+| **1. Deploy Initial Version (v1)** | Run `terraform apply` to create the Launch Template, ASG and ALB configuration using the v1 AMI. | Launch EC2 instances using v1 AMI and register them with the ALB Target Group through ASG. |
+| **2. Build New Version (v2)** | Build a new AMI using Packer and update the `app_ami_id` variable. | Create a new AMI containing the updated application version. |
+| **3. Update Launch Template** | Run `terraform plan` and `terraform apply` to create a new Launch Template version. | Create a new Launch Template version and select the updated AMI. |
+| **4. Start Rolling Deployment** | Terraform triggers ASG Instance Refresh when the Launch Template changes. | Open ASG, select Instance Refresh and start the refresh process. |
+| **5. Verify New Instances** | Check instance health through `aws elbv2 describe-target-health`. | Open the Target Group in AWS Console and verify that new instances show **Healthy** status. |
+| **6. Complete Deployment** | Wait for Instance Refresh to complete successfully. | Monitor ASG Activity History and confirm that old instances are replaced. |
+| **7. Verify Application** | Test the application endpoint using `curl` or a browser. | Access the ALB DNS URL and verify that the updated application version is running. |
+
+### Useful AWS CLI Commands
+
+**Check Auto Scaling Group:**
+
+```bash
+aws autoscaling describe-auto-scaling-groups \
+  --auto-scaling-group-names employee-api-asg
+```
+
+**Check Instance Refresh Status:**
+
+```bash
+aws autoscaling describe-instance-refreshes \
+  --auto-scaling-group-name employee-api-asg
+```
+
+**Check Target Group Health:**
+
+```bash
+aws elbv2 describe-target-health \
+  --target-group-arn <target-group-arn>
+```
+
+**Check Launch Template Versions:**
+
+```bash
+aws ec2 describe-launch-template-versions \
+  --launch-template-id <launch-template-id>
+```
 
 ---
 
-## 8. Contact Information
+## 5. Rollback Strategy
+
+Rollback is required when the new application version fails during deployment.
+
+In Rolling Deployment, rollback can be performed by restoring the previous Launch Template version and initiating another Instance Refresh.
+
+### Rollback Steps
+
+1. Identify the deployment failure through ALB health checks, application monitoring or Jenkins.
+2. Stop the ongoing Instance Refresh if required and supported by its current state.
+3. Restore the previous Launch Template version containing the old AMI.
+4. Update the ASG to use the previous Launch Template version.
+5. Start a new Instance Refresh to replace instances running the failed version.
+6. Verify that the previous application version is healthy.
+7. Test the application endpoint to confirm successful recovery.
+
+**Rollback Benefits:**
+
+- Restores the previously working application version.
+- Reduces the impact of failed deployments.
+- Maintains application availability when sufficient healthy capacity is maintained.
+- Provides a repeatable recovery process.
+
+**Important:** Keep previous AMIs and Launch Template versions available until the new deployment is successfully validated. Application rollback does not automatically reverse database schema or data changes.
+
+---
+
+## 6. Contact Information
 
 | Name | Email |
 | :--- | :--- |
-| Yogesh | yogesh.snaatak@mygurukulam.co |
+| Ritu | TBD |
 
 ---
 
-## 9. References
+## 7. References
 
-| Reference | Link |
+| Resource | Link |
 | :--- | :--- |
-| **Grafana Dashboards Documentation** | https://grafana.com/docs/grafana/latest/dashboards/ |
-| **Grafana Visualizations Documentation** | https://grafana.com/docs/grafana/latest/panels-visualizations/ |
-| **Grafana Template Variables** | https://grafana.com/docs/grafana/latest/dashboards/variables/ |
-| **Prometheus Documentation** | https://prometheus.io/docs/introduction/overview/ |
-| **ScyllaDB Monitoring Documentation** | https://monitoring.docs.scylladb.com/ |
-| **PostgreSQL Exporter Documentation** | https://github.com/prometheus-community/postgres_exporter |
+| AWS Instance Refresh | [AWS Documentation](https://docs.aws.amazon.com/autoscaling/ec2/userguide/instance-refresh-overview.html) |
+| Terraform AWS Auto Scaling Group | [Terraform Documentation](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/autoscaling_group) |
+| Terraform AWS Launch Template | [Terraform Documentation](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/launch_template) |
+| AWS Launch Templates | [AWS Documentation](https://docs.aws.amazon.com/autoscaling/ec2/userguide/launch-templates.html) |
+| AWS Application Load Balancer | [AWS Documentation](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/introduction.html) |
+| AWS Target Group Health Checks | [AWS Documentation](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-health-checks.html) |
+| HashiCorp Packer | [Packer Documentation](https://developer.hashicorp.com/packer/docs) |
+
+---
+
+**Conclusion:** Rolling Deployment with Immutable Infrastructure provides a controlled way to deploy updated application versions by gradually replacing existing EC2 instances. By combining Terraform, Packer, Launch Templates, Auto Scaling Groups and ALB, we can achieve consistent deployments, health-based validation and a reliable rollback mechanism.
